@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Timegrapher">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="color-scheme" content="light dark">
+<title>Timegrapher</title>
+<style>
+  :root {
+    --bg: #f4f4f6; --card: #ffffff; --fg: #111; --muted: #6b6b73; --line: #e2e2e7;
+    --accent: #0a7cff; --tic: #0a7cff; --toc: #ff6a00; --grid: #e6e6ec; --warn: #b26a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000; --card: #16161a; --fg: #f2f2f5; --muted: #9a9aa3; --line: #2a2a30;
+      --accent: #3d9bff; --tic: #3d9bff; --toc: #ff8a3d; --grid: #26262c; --warn: #ffb347;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  main { max-width: 440px; margin: 0 auto;
+    padding: calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 16px); }
+  h1 { font-size: 22px; margin: 4px 2px 12px; letter-spacing: -0.3px; }
+  .card { background: var(--card); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+  .hidden { display: none !important; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input, select { width: 100%; font: inherit; color: var(--fg); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px; -webkit-appearance: none; appearance: none; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 999px;
+    padding: 7px 12px; font: inherit; font-size: 14px; }
+  .chip.on { border-color: var(--accent); color: var(--accent); }
+  button.primary { width: 100%; margin-top: 14px; padding: 14px; border: 0; border-radius: 12px;
+    background: var(--accent); color: #fff; font: inherit; font-weight: 600; font-size: 17px; }
+  button.secondary { width: 100%; margin-top: 10px; padding: 12px; border: 1px solid var(--line);
+    border-radius: 12px; background: transparent; color: var(--fg); font: inherit; }
+  .tip { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
+  .msg { color: var(--warn); font-size: 14px; margin-top: 10px; }
+  .big { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; }
+  .big .v { font-size: 26px; font-weight: 650; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
+  .big .u { font-size: 13px; color: var(--muted); font-weight: 500; }
+  .big .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .big .s { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  canvas { width: 100%; height: 190px; display: block; margin-top: 10px; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  td { padding: 3px 0; border-top: 1px solid var(--line); }
+  td:last-child { text-align: right; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .head b { font-size: 17px; }
+  .head span { font-size: 12px; color: var(--muted); }
+  .meter { height: 6px; background: var(--grid); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .meter > div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+  .status { font-size: 14px; color: var(--muted); text-align: center; margin-top: 8px; min-height: 19px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Timegrapher</h1>
+
+  <!-- SETUP -->
+  <section id="setup" class="card">
+    <div class="chips" id="presets">
+      <button class="chip" data-p="seiko">Seiko 4R36</button>
+      <button class="chip" data-p="omega">Omega 3510.61</button>
+      <button class="chip" data-p="custom">Custom</button>
+    </div>
+    <label for="name">Watch name</label>
+    <input id="name" value="Watch" autocomplete="off">
+    <div class="row">
+      <div>
+        <label for="bph">Beat rate</label>
+        <select id="bph">
+          <option value="0">Auto</option>
+          <option value="18000">18,000 bph</option>
+          <option value="19800">19,800 bph</option>
+          <option value="21600">21,600 bph</option>
+          <option value="25200">25,200 bph</option>
+          <option value="28800">28,800 bph</option>
+          <option value="36000">36,000 bph</option>
+        </select>
+      </div>
+      <div>
+        <label for="la">Lift angle (°)</label>
+        <input id="la" type="number" inputmode="decimal" min="30" max="70" step="1" value="52">
+      </div>
+    </div>
+    <label for="dur">Duration</label>
+    <select id="dur">
+      <option value="10">10 s</option>
+      <option value="20" selected>20 s</option>
+      <option value="30">30 s</option>
+    </select>
+    <button class="primary" id="start">Start</button>
+    <div class="msg hidden" id="msg"></div>
+    <p class="tip">Plug in the EarPods and press the caseback firmly against the mic on the cable remote. Set the watch on a table, keep still, and work in a quiet room.</p>
+  </section>
+
+  <!-- LIVE -->
+  <section id="live" class="card hidden">
+    <div class="head"><b id="liveName">Measuring</b><span id="count">20 s</span></div>
+    <div class="big">
+      <div><div class="k">Rate</div><div class="v" id="lRate">--</div><div class="u">s/day</div></div>
+      <div><div class="k">Beat err</div><div class="v" id="lBe">--</div><div class="u">ms</div></div>
+      <div><div class="k">Amplitude</div><div class="v" id="lAmp">--</div><div class="u">deg</div></div>
+    </div>
+    <canvas id="lChart"></canvas>
+    <label>Signal</label>
+    <div class="meter"><div id="meter"></div></div>
+    <div class="status" id="lStatus">Listening…</div>
+    <button class="secondary" id="stop">Stop</button>
+  </section>
+
+  <!-- RESULT -->
+  <section id="result" class="hidden">
+    <div class="card">
+      <div class="head"><b id="rName">Watch</b><span id="rDate"></span></div>
+      <div class="big">
+        <div><div class="k">Rate</div><div class="v" id="rRate">--</div><div class="u">s/day</div><div class="s" id="rRateSe"></div></div>
+        <div><div class="k">Beat err</div><div class="v" id="rBe">--</div><div class="u">ms</div></div>
+        <div><div class="k">Amplitude</div><div class="v" id="rAmp">--</div><div class="u">deg</div><div class="s" id="rAmpSe"></div></div>
+      </div>
+      <canvas id="rChart"></canvas>
+      <div class="legend"><span><i class="dot" style="background:var(--tic)"></i>tic</span><span><i class="dot" style="background:var(--toc)"></i>toc</span><span>y: ms offset vs. ideal</span></div>
+      <table id="rTable"></table>
+      <div class="msg hidden" id="rWarn"></div>
+    </div>
+    <button class="primary" id="again">Measure again</button>
+  </section>
+</main>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const PRESETS = {
+  seiko: { name: 'Seiko 4R36', bph: 21600, la: 53 },
+  omega: { name: 'Omega 3510.61', bph: 28800, la: 50 },
+};
+const WARM = 0.5;   // seconds ignored at start (filter settling, hand movement)
+
+// ANALYSIS START
+// Everything in this block is pure math on the envelope array, no DOM.
+const RATES = [18000, 19800, 21600, 25200, 28800, 36000];
+let fs = 48000;            // sample rate, set from AudioContext
+let env = null;            // envelope of high-passed mic signal
+let w = 0;                 // number of samples written into env
+let noiseCache = [];
+
+// Noise floor: median envelope over 0.5 s blocks. Ticks fill under 20% of the
+// time, so the median lands on background noise.
+function noiseAt(i) {
+  const NB = Math.round(fs * 0.5);
+  const b = Math.floor(i / NB);
+  if (noiseCache[b] !== undefined) return noiseCache[b];
+  const s = b * NB, e = Math.min(s + NB, w);
+  const arr = [];
+  for (let j = s; j < e; j += 8) arr.push(env[j]);
+  if (!arr.length) return 1e-9;
+  arr.sort((p, q) => p - q);
+  const v = Math.max(arr[arr.length >> 1], 1e-9);
+  if (e === s + NB) noiseCache[b] = v;
+  return v;
+}
+
+// Find ticks. Each tick: threshold crossing time (t), peak level (pk), and the
+// time between the first and last strong click inside it (dt, for amplitude).
+function detect(to, refrSec) {
+  const ticks = [];
+  const W = Math.round(0.025 * fs);           // tick window: 25 ms
+  const refr = Math.round(refrSec * fs);      // dead time after a tick
+  const pw = Math.max(2, Math.round(0.0004 * fs)); // local-max half width: 0.4 ms
+  let i = Math.round(fs * WARM) + 1, last = -1e12, pavg = 0;
+  const end = to - 2 * W - pw - 1;
+  while (i < end) {
+    const nz = noiseAt(i);
+    const thr = Math.max(nz * 3, pavg * 0.25);
+    if (env[i] > thr && i - last >= refr) {
+      let pm = i;
+      for (let j = i + 1; j < i + W; j++) if (env[j] > env[pm]) pm = j;
+      const pk = env[pm];
+      if (pk < nz * 4.5) { i += pw; continue; }
+      pavg = pavg ? pavg * 0.85 + pk * 0.15 : pk;
+      // Time the tick by its loudest click, with parabolic sub-sample interpolation.
+      const y0 = env[pm - 1], y1 = env[pm], y2 = env[pm + 1];
+      const den = y0 - 2 * y1 + y2;
+      const pos = pm + (den < 0 ? 0.5 * (y0 - y2) / den : 0);
+      ticks.push({ i: pm, t: pos / fs, pk, snr: pk / nz });
+      last = pm;
+      i = pm + refr;
+      continue;
+    }
+    i++;
+  }
+  return ticks;
+}
+
+function pickBph(ticks) {
+  if (ticks.length < 10) return 0;
+  const iv = [];
+  for (let k = 1; k < ticks.length; k++) iv.push(ticks[k].t - ticks[k - 1].t);
+  iv.sort((p, q) => p - q);
+  const med = iv[iv.length >> 1];
+  let best = 0, err = 1;
+  for (const b of RATES) {
+    const e = Math.abs(3600 / b - med) / (3600 / b);
+    if (e < err) { err = e; best = b; }
+  }
+  return err < 0.06 ? best : 0;
+}
+
+function solve3(A, v) {
+  const M = A.map((r, k) => [...r, v[k]]);
+  for (let c = 0; c < 3; c++) {
+    let p = c;
+    for (let r = c + 1; r < 3; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    if (Math.abs(M[c][c]) < 1e-12) return null;
+    for (let r = 0; r < 3; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k < 4; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return [M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]];
+}
+
+// Least squares: t = a + b*n + c*parity. b = real beat period, c = beat error.
+function lsq(p) {
+  const S = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], v = [0, 0, 0];
+  for (const x of p) {
+    const r = [1, x.n, x.n & 1];
+    for (let a = 0; a < 3; a++) {
+      v[a] += r[a] * x.t;
+      for (let b = 0; b < 3; b++) S[a][b] += r[a] * r[b];
+    }
+  }
+  const s = solve3(S, v);
+  if (!s) return null;
+  const inv11 = solve3(S, [0, 1, 0]);
+  return { a: s[0], b: s[1], c: s[2], inv11: inv11 ? inv11[1] : 0 };
+}
+
+const predict = (f, x) => f.a + f.b * x.n + f.c * (x.n & 1);
+
+function fit(ticks, T) {
+  // Number the ticks, skipping anything that doesn't land near a whole beat.
+  const acc = [];
+  let prev = null;
+  for (const x of ticks) {
+    if (!prev) { x.n = 0; acc.push(x); prev = x; continue; }
+    const r = (x.t - prev.t) / T, m = Math.round(r);
+    if (m < 1 || Math.abs(r - m) > 0.25) continue;
+    x.n = prev.n + m; acc.push(x); prev = x;
+  }
+  if (acc.length < 8) return null;
+  let f = lsq(acc);
+  if (!f) return null;
+  // Drop outliers (bumps, missed clicks) and refit once.
+  const res = acc.map(x => Math.abs(x.t - predict(f, x)));
+  const sorted = [...res].sort((p, q) => p - q);
+  const lim = Math.max(sorted[sorted.length >> 1] * 5, 0.0003);
+  const use = acc.filter((x, k) => res[k] <= lim);
+  if (use.length < 8) return null;
+  f = lsq(use);
+  if (!f) return null;
+  let ss = 0;
+  for (const x of use) ss += (x.t - predict(f, x)) ** 2;
+  const sigma = Math.sqrt(ss / Math.max(1, use.length - 3));
+  const seB = sigma * Math.sqrt(Math.max(f.inv11, 0));
+  return { ...f, acc, use, sigma, seB };
+}
+
+// Sharpen tick timing: cross-correlate each tick against the average tick of
+// the same parity (tic or toc), within +/- 3 ms.
+function refine(ticks) {
+  const pre = Math.round(0.02 * fs), len = Math.round(0.04 * fs), maxLag = Math.round(0.003 * fs);
+  for (const par of [0, 1]) {
+    const tk = ticks.filter(x => (x.n & 1) === par);
+    if (tk.length < 4) continue;
+    const tmpl = new Float32Array(len);
+    for (const x of tk) {
+      const s = x.i - pre;
+      if (s < 0 || s + len >= w) continue;
+      for (let j = 0; j < len; j++) tmpl[j] += env[s + j] / x.pk;
+    }
+    for (const x of tk) {
+      let best = -1, bl = 0;
+      for (let lag = -maxLag; lag <= maxLag; lag++) {
+        const s = x.i - pre + lag;
+        if (s < 0 || s + len >= w) continue;
+        let sum = 0;
+        for (let j = 0; j < len; j += 2) sum += tmpl[j] * env[s + j];
+        if (sum > best) { best = sum; bl = lag; }
+      }
+      x.i += bl;
+      x.t = x.i / fs;
+    }
+  }
+}
+
+// Amplitude: average all tics together (and all tocs), which pulls quiet clicks
+// out of the noise. Then take the time from the first click (unlock) to the
+// last click (drop) and convert with the lift angle:
+//   A = LA / (2 * sin(pi * dt / (2T)))
+function amplitude(ticks, T, la) {
+  const W = Math.round(0.025 * fs), len = 2 * W + 1;
+  const pw = Math.max(2, Math.round(0.0004 * fs));
+  const res = [];
+  for (const par of [0, 1]) {
+    const tk = ticks.filter(x => (x.n & 1) === par);
+    if (tk.length < 6) continue;
+    const tm = new Float64Array(len);
+    let cnt = 0;
+    for (const x of tk) {
+      const s = Math.round(x.t * fs) - W;
+      if (s < 0 || s + len >= w) continue;
+      for (let j = 0; j < len; j++) tm[j] += env[s + j] / x.pk;
+      cnt++;
+    }
+    if (cnt < 6) continue;
+    for (let j = 0; j < len; j++) tm[j] /= cnt;
+    const base = Float64Array.from(tm).sort()[len >> 1];
+    let top = 0;
+    for (let j = 0; j < len; j++) if (tm[j] > top) top = tm[j];
+    const thr = base + 0.12 * (top - base);
+    const peaks = [];
+    for (let j = pw; j < len - pw; j++) {
+      const v = tm[j];
+      if (v < thr) continue;
+      let isMax = true;
+      for (let k = j - pw; k <= j + pw; k++) if (tm[k] > v) { isMax = false; break; }
+      if (isMax) { peaks.push(j); j += pw; }
+    }
+    if (peaks.length < 2) continue;
+    const first = peaks[0];
+    let lastp = first;
+    for (const p of peaks) if (p - first <= W) lastp = p;
+    const s = Math.sin(Math.PI * ((lastp - first) / fs) / (2 * T));
+    if (s <= 0) continue;
+    const A = la / (2 * s);
+    if (A > 100 && A < 380) res.push(A);
+  }
+  if (!res.length) return null;
+  const med = res.reduce((p, q) => p + q, 0) / res.length;
+  return { med, spread: res.length === 2 ? Math.abs(res[0] - res[1]) / 2 : 0, n: res.length };
+}
+
+function analyze(to, cfgBph, la, final) {
+  let bph = cfgBph;
+  const auto = !bph;
+  if (auto) {
+    bph = pickBph(detect(to, 0.06));
+    if (!bph) return { status: 'Detecting beat rate…' };
+  }
+  const T = 3600 / bph;
+  const ticks = detect(to, 0.6 * T);
+  let f = fit(ticks, T);
+  if (!f) return { status: 'Searching for ticks…', bph, auto };
+  if (final) {
+    refine(f.acc);
+    const f2 = fit(f.acc.map(x => ({ ...x })), T);
+    if (f2) f = f2;
+  }
+  const amp = amplitude(f.use, T, la);
+  const span = (to / fs) - WARM;
+  const expected = Math.max(1, Math.floor(span / T));
+  const ref = f.use[0];
+  const pts = f.use.map(x => ({ t: x.t, y: (x.t - ref.t - (x.n - ref.n) * T) * 1000, p: x.n & 1 }));
+  let snr = 0;
+  for (const x of f.use) snr += x.snr;
+  snr /= f.use.length;
+  return {
+    bph, auto, T, la,
+    rate: (T / f.b - 1) * 86400,
+    rateSe: 86400 * T * f.seB / (f.b * f.b),
+    be: Math.abs(f.c) * 1000,
+    jitter: f.sigma * 1000,
+    amp, pts, used: f.use.length, expected, span,
+    snrDb: 20 * Math.log10(snr),
+  };
+}
+// ANALYSIS END
+
+// ---------- UI ----------
+let ctx, stream, proc, running = false, liveTimer = null, cfg = {};
+
+function setPreset(key) {
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.p === key));
+  const p = PRESETS[key];
+  if (p) { $('#name').value = p.name; $('#bph').value = String(p.bph); $('#la').value = p.la; }
+}
+document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => setPreset(c.dataset.p)));
+setPreset('seiko');
+
+function show(id) {
+  for (const s of ['setup', 'live', 'result']) $('#' + s).classList.toggle('hidden', s !== id);
+}
+function msg(text) { const m = $('#msg'); m.textContent = text; m.classList.toggle('hidden', !text); }
+
+async function start() {
+  msg('');
+  cfg = {
+    name: $('#name').value.trim() || 'Watch',
+    bph: +$('#bph').value,
+    la: Math.min(70, Math.max(30, +$('#la').value || 52)),
+    dur: +$('#dur').value,
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+    });
+  } catch (e) {
+    msg('Microphone blocked or unavailable. Allow mic access and make sure the page is served over HTTPS.');
+    return;
+  }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  fs = ctx.sampleRate;
+  const src = ctx.createMediaStreamSource(stream);
+  const h1 = ctx.createBiquadFilter(), h2 = ctx.createBiquadFilter();
+  for (const h of [h1, h2]) { h.type = 'highpass'; h.frequency.value = 2000; h.Q.value = 0.707; }
+  proc = ctx.createScriptProcessor(2048, 1, 1);
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  src.connect(h1); h1.connect(h2); h2.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+
+  const N = Math.ceil(fs * (cfg.dur + WARM));
+  env = new Float32Array(N);
+  w = 0; noiseCache = [];
+  let e = 0;
+  const a = 1 - Math.exp(-1 / (fs * 0.0002));   // 0.2 ms envelope smoothing
+  proc.onaudioprocess = ev => {
+    const x = ev.inputBuffer.getChannelData(0);
+    for (let k = 0; k < x.length && w < N; k++) {
+      e += a * (Math.abs(x[k]) - e);
+      env[w++] = e;
+    }
+    if (w >= N && running) { running = false; setTimeout(finish, 0); }
+  };
+  running = true;
+  $('#liveName').textContent = cfg.name;
+  for (const id of ['#lRate', '#lBe', '#lAmp']) $(id).textContent = '--';
+  $('#lStatus').textContent = 'Listening…';
+  show('live');
+  clearChart($('#lChart'));
+  liveTimer = setInterval(liveUpdate, 400);
+}
+
+function stopAudio() {
+  clearInterval(liveTimer);
+  if (proc) { proc.onaudioprocess = null; try { proc.disconnect(); } catch (_) {} }
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (ctx) ctx.close().catch(() => {});
+  proc = stream = ctx = null;
+}
+
+const fmtRate = r => (r >= 0 ? '+' : '') + r.toFixed(Math.abs(r) < 100 ? 1 : 0);
+
+function liveUpdate() {
+  if (!running && !env) return;
+  const sec = w / fs;
+  $('#count').textContent = Math.max(0, Math.ceil(cfg.dur + WARM - sec)) + ' s';
+  // Signal meter: loudest point in the last 0.5 s vs. noise floor, 0 to 40 dB.
+  const s0 = Math.max(0, w - Math.round(fs * 0.5));
+  let mx = 0;
+  for (let j = s0; j < w; j += 4) if (env[j] > mx) mx = env[j];
+  const db = w > fs * 0.2 ? 20 * Math.log10(mx / noiseAt(Math.max(0, w - 1))) : 0;
+  $('#meter').style.width = Math.max(0, Math.min(100, db / 40 * 100)) + '%';
+  if (sec < WARM + 1.5) return;
+  const r = analyze(w, cfg.bph, cfg.la, false);
+  if (r.status) { $('#lStatus').textContent = r.status; return; }
+  $('#lRate').textContent = fmtRate(r.rate);
+  $('#lBe').textContent = r.be.toFixed(1);
+  $('#lAmp').textContent = r.amp ? Math.round(r.amp.med) : '--';
+  $('#lStatus').textContent = `${r.bph.toLocaleString()} bph${r.auto ? ' (auto)' : ''} · ${Math.round(100 * r.used / r.expected)}% of ticks captured`;
+  drawChart($('#lChart'), r.pts, cfg.dur + WARM);
+}
+
+function finish() {
+  running = false;
+  stopAudio();
+  const r = analyze(w, cfg.bph, cfg.la, true);
+  renderResult(r);
+  show('result');
+}
+
+function stopEarly() {
+  running = false;
+  stopAudio();
+  if (w / fs < WARM + 4) { show('setup'); msg('Stopped before enough audio was recorded.'); return; }
+  renderResult(analyze(w, cfg.bph, cfg.la, true));
+  show('result');
+}
+
+function renderResult(r) {
+  $('#rName').textContent = cfg.name;
+  $('#rDate').textContent = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const warn = $('#rWarn');
+  const tbl = $('#rTable');
+  if (r.status) {
+    for (const id of ['#rRate', '#rBe', '#rAmp']) $(id).textContent = '--';
+    $('#rRateSe').textContent = $('#rAmpSe').textContent = '';
+    tbl.innerHTML = '';
+    clearChart($('#rChart'));
+    warn.textContent = 'Could not lock onto the ticks. Press the caseback harder against the mic remote, move to a quieter spot, or set the beat rate manually.';
+    warn.classList.remove('hidden');
+    return;
+  }
+  $('#rRate').textContent = fmtRate(r.rate);
+  $('#rRateSe').textContent = '± ' + r.rateSe.toFixed(1);
+  $('#rBe').textContent = r.be.toFixed(1);
+  $('#rAmp').textContent = r.amp ? Math.round(r.amp.med) : '--';
+  $('#rAmpSe').textContent = r.amp ? 'tic/toc ± ' + Math.round(r.amp.spread) : 'no estimate';
+  const pct = Math.round(100 * r.used / r.expected);
+  const rows = [
+    ['Beat rate', `${r.bph.toLocaleString()} bph${r.auto ? ' (auto)' : ''} · ${(r.bph / 7200).toFixed(1)} Hz`],
+    ['Lift angle', `${r.la}°`],
+    ['Ticks used', `${r.used} of ${r.expected} (${pct}%)`],
+    ['Timing jitter (RMS)', `${r.jitter.toFixed(2)} ms`],
+    ['Signal to noise', `${r.snrDb.toFixed(0)} dB`],
+    ['Duration', `${r.span.toFixed(1)} s`],
+  ];
+  if (r.amp) rows.splice(2, 0, ['Amplitude basis', r.amp.n === 2 ? 'tic + toc average' : 'one side only']);
+  tbl.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  const notes = [];
+  if (pct < 60) notes.push('Under 60% of ticks captured, so treat the numbers loosely.');
+  if (r.jitter > 0.5) notes.push('High timing jitter. Mic contact may be loose.');
+  if (!r.amp) notes.push('Amplitude could not be estimated from this recording.');
+  warn.textContent = notes.join(' ');
+  warn.classList.toggle('hidden', !notes.length);
+  requestAnimationFrame(() => drawChart($('#rChart'), r.pts, r.span + WARM));
+}
+
+// ---------- Strip chart ----------
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function sizeCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(cv.clientWidth * dpr);
+  cv.height = Math.round(cv.clientHeight * dpr);
+  return dpr;
+}
+function clearChart(cv) { sizeCanvas(cv); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); }
+
+function niceStep(range) {
+  const raw = range / 4, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p;
+  return 10 * p;
+}
+
+function drawChart(cv, pts, xMax) {
+  const dpr = sizeCanvas(cv), g = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  if (!pts || !pts.length) return;
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) { if (p.y < lo) lo = p.y; if (p.y > hi) hi = p.y; }
+  const mid = (lo + hi) / 2, half = Math.max(2, (hi - lo) / 2 * 1.15);
+  lo = mid - half; hi = mid + half;
+  const L = 34 * dpr, R = 6 * dpr, Tp = 6 * dpr, B = 18 * dpr;
+  const X = t => L + (t / xMax) * (W - L - R);
+  const Y = v => Tp + (hi - v) / (hi - lo) * (H - Tp - B);
+  g.font = `${10 * dpr}px -apple-system, system-ui, sans-serif`;
+  g.fillStyle = css('--muted');
+  g.strokeStyle = css('--grid');
+  g.lineWidth = dpr;
+  const st = niceStep(hi - lo);
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) {
+    const y = Math.round(Y(v)) + 0.5;
+    g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
+    g.fillText((Math.abs(v) < 1e-9 ? 0 : +v.toFixed(2)) + '', L - 4 * dpr, y);
+  }
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  const xs = xMax > 25 ? 10 : 5;
+  for (let t = 0; t <= xMax + 1e-9; t += xs) g.fillText(t + 's', X(t), H - B + 4 * dpr);
+  const r = 2.2 * dpr, tic = css('--tic'), toc = css('--toc');
+  for (const p of pts) {
+    g.fillStyle = p.p ? toc : tic;
+    g.beginPath(); g.arc(X(p.t), Y(p.y), r, 0, 2 * Math.PI); g.fill();
+  }
+}
+
+$('#start').addEventListener('click', start);
+$('#stop').addEventListener('click', stopEarly);
+$('#again').addEventListener('click', () => show('setup'));
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+</script>
+</body>
+</html>
