@@ -1,5 +1,6 @@
-// Caches the app so it runs offline. Bump VERSION after editing index.html.
-const VERSION = 'tg-v2';
+// Network first: when online you always get the latest files.
+// When offline, the cached copy is used.
+const VERSION = 'tg-v4';
 const FILES = ['./', './index.html', './sw.js'];
 
 self.addEventListener('install', e => {
@@ -16,5 +17,13 @@ self.addEventListener('activate', e => {
 });
 
 self.addEventListener('fetch', e => {
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request)));
+  if (e.request.method !== 'GET') return;
+  e.respondWith(
+    fetch(e.request, { cache: 'no-store' })
+      .then(r => {
+        if (r.ok) { const copy = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); }
+        return r;
+      })
+      .catch(() => caches.match(e.request, { ignoreSearch: true }))
+  );
 });

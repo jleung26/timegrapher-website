@@ -23,20 +23,26 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--bg); color: var(--fg);
     font: 16px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
-  main { max-width: 440px; margin: 0 auto;
+  main { max-width: 1120px; margin: 0 auto;
     padding: calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 16px); }
   h1 { font-size: 22px; margin: 4px 2px 12px; letter-spacing: -0.3px; }
-  .card { background: var(--card); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+  .card { background: var(--card); border-radius: 16px; padding: 18px; margin-bottom: 16px; }
+  #result .card, #live { padding: 22px 26px; }
+  #result table { font-size: 14px; }
+  #result button.primary { width: auto; padding: 12px 28px; margin-top: 0; }
   .hidden { display: none !important; }
   label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
   input, select { width: 100%; font: inherit; color: var(--fg); background: var(--bg);
     border: 1px solid var(--line); border-radius: 10px; padding: 10px; -webkit-appearance: none; appearance: none; }
   .row { display: flex; gap: 8px; }
   .row > * { flex: 1; }
-  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-  .chip { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 999px;
-    padding: 7px 12px; font: inherit; font-size: 14px; }
-  .chip.on { border-color: var(--accent); color: var(--accent); }
+  .layout { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
+  .layout > div { min-width: 0; }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+  .idle { color: var(--muted); text-align: center; padding: 80px 20px; font-size: 15px; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button { cursor: pointer; }
+  select { cursor: pointer; }
   button.primary { width: 100%; margin-top: 14px; padding: 14px; border: 0; border-radius: 12px;
     background: var(--accent); color: #fff; font: inherit; font-weight: 600; font-size: 17px; }
   button.secondary { width: 100%; margin-top: 10px; padding: 12px; border: 1px solid var(--line);
@@ -44,11 +50,11 @@
   .tip { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
   .msg { color: var(--warn); font-size: 14px; margin-top: 10px; }
   .big { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; }
-  .big .v { font-size: 26px; font-weight: 650; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
+  .big .v { font-size: 40px; font-weight: 650; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
   .big .u { font-size: 13px; color: var(--muted); font-weight: 500; }
-  .big .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .big .k { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
   .big .s { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  canvas { width: 100%; height: 190px; display: block; margin-top: 10px; }
+  canvas { width: 100%; height: 300px; display: block; margin-top: 14px; }
   .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 4px; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; font-variant-numeric: tabular-nums; }
@@ -71,14 +77,20 @@
 <body>
 <main>
   <h1>Timegrapher</h1>
+  <div class="layout">
+  <div>
 
   <!-- SETUP -->
   <section id="setup" class="card">
-    <div class="chips" id="presets">
-      <button class="chip" data-p="seiko">Seiko 4R36</button>
-      <button class="chip" data-p="omega">Omega 3510.61</button>
-      <button class="chip" data-p="custom">Custom</button>
-    </div>
+    <label for="preset" style="margin-top:0">Watch / movement</label>
+    <select id="preset">
+      <option value="seiko">Seiko 4R36</option>
+      <option value="omega">Omega 3510.61 (cal. 3220)</option>
+      <option value="sub">Rolex Submariner (cal. 3230/3235)</option>
+      <option value="dj41">Rolex Datejust 41 (cal. 3235)</option>
+      <option value="dj36">Rolex Datejust 36 (cal. 3235)</option>
+      <option value="custom">Custom</option>
+    </select>
     <label for="name">Watch name</label>
     <input id="name" value="Watch" autocomplete="off">
     <div class="row">
@@ -109,6 +121,15 @@
     <div class="msg hidden" id="msg"></div>
     <p class="tip">Plug in the EarPods and press the caseback firmly against the mic on the cable remote. Set the watch on a table, keep still, and work in a quiet room.</p>
   </section>
+
+  <!-- HISTORY (memory only, cleared on reload) -->
+  <section id="history" class="card hidden">
+    <div class="head"><b>Recent</b><button class="linkbtn" id="clearHist">Clear</button></div>
+    <div id="histList"></div>
+  </section>
+  </div>
+  <div>
+  <section id="idle" class="card idle">Choose a watch and press Start. Results show up here.</section>
 
   <!-- LIVE -->
   <section id="live" class="card hidden">
@@ -142,11 +163,8 @@
     <button class="primary" id="again">Measure again</button>
   </section>
 
-  <!-- HISTORY (memory only, cleared on reload) -->
-  <section id="history" class="card hidden">
-    <div class="head"><b>Recent</b><button class="linkbtn" id="clearHist">Clear</button></div>
-    <div id="histList"></div>
-  </section>
+  </div>
+  </div>
 </main>
 
 <script>
@@ -155,6 +173,9 @@ const $ = s => document.querySelector(s);
 const PRESETS = {
   seiko: { name: 'Seiko 4R36', bph: 21600, la: 53 },
   omega: { name: 'Omega 3510.61', bph: 28800, la: 50 },
+  sub:   { name: 'Rolex Submariner', bph: 28800, la: 55 },
+  dj41:  { name: 'Rolex Datejust 41', bph: 28800, la: 55 },
+  dj36:  { name: 'Rolex Datejust 36', bph: 28800, la: 55 },
 };
 const WARM = 0.5;   // seconds ignored at start (filter settling, hand movement)
 
@@ -459,16 +480,16 @@ let ctx = null, stream = null, proc = null, running = false, raf = 0, N = 0, cfg
 let lastAmp = 0, ampLive = null, colors = {};
 
 function setPreset(key) {
-  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.p === key));
   const p = PRESETS[key];
   if (p) { $('#name').value = p.name; $('#bph').value = String(p.bph); $('#la').value = p.la; }
 }
-document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => setPreset(c.dataset.p)));
+$('#preset').addEventListener('change', e => setPreset(e.target.value));
 setPreset('seiko');
 
 function show(id) {
-  for (const s of ['setup', 'live', 'result']) $('#' + s).classList.toggle('hidden', s !== id);
-  $('#history').classList.toggle('hidden', id === 'live' || !runs.length);
+  for (const s of ['idle', 'live', 'result']) $('#' + s).classList.toggle('hidden', s !== id);
+  $('#history').classList.toggle('hidden', !runs.length);
+  $('#start').disabled = id === 'live';
 }
 function msg(text) { const m = $('#msg'); m.textContent = text; m.classList.toggle('hidden', !text); }
 
@@ -571,7 +592,7 @@ function finish() {
   if (!running) return;
   running = false;
   stopAudio();
-  if (w / fs < WARM + 3) { show('setup'); msg('Stopped before enough audio was recorded.'); return; }
+  if (w / fs < WARM + 3) { show('idle'); msg('Stopped before enough audio was recorded.'); return; }
   advance();
   const r = compute(true, true);
   const rec = { r, name: cfg.name, date: new Date() };
@@ -696,7 +717,7 @@ function drawChart(cv, pts, xMax) {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { colors = {}; });
 $('#start').addEventListener('click', start);
 $('#stop').addEventListener('click', finish);
-$('#again').addEventListener('click', () => show('setup'));
+$('#again').addEventListener('click', () => show('idle'));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 </script>
