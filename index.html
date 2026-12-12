@@ -60,6 +60,12 @@
   .meter { height: 6px; background: var(--grid); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .meter > div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
   .status { font-size: 14px; color: var(--muted); text-align: center; margin-top: 8px; min-height: 19px; }
+  .hist { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; text-align: left;
+    background: transparent; border: 0; border-top: 1px solid var(--line); padding: 8px 0; color: var(--fg); font: inherit; }
+  .hist .n { font-size: 14px; font-weight: 600; }
+  .hist .d { font-size: 12px; color: var(--muted); }
+  .hist .m { font-size: 13px; font-variant-numeric: tabular-nums; grid-column: 1 / -1; color: var(--muted); }
+  .linkbtn { background: none; border: 0; color: var(--accent); font: inherit; font-size: 14px; padding: 0; }
 </style>
 </head>
 <body>
@@ -135,6 +141,12 @@
     </div>
     <button class="primary" id="again">Measure again</button>
   </section>
+
+  <!-- HISTORY (memory only, cleared on reload) -->
+  <section id="history" class="card hidden">
+    <div class="head"><b>Recent</b><button class="linkbtn" id="clearHist">Clear</button></div>
+    <div id="histList"></div>
+  </section>
 </main>
 
 <script>
@@ -147,63 +159,72 @@ const PRESETS = {
 const WARM = 0.5;   // seconds ignored at start (filter settling, hand movement)
 
 // ANALYSIS START
-// Everything in this block is pure math on the envelope array, no DOM.
+// Pure math on the envelope array, no DOM. Runs incrementally: each frame only
+// scans the new audio, then refits the (small) list of ticks.
 const RATES = [18000, 19800, 21600, 25200, 28800, 36000];
+const MAX_RATE = 60;       // assume the watch is within +/- 60 s/day
 let fs = 48000;            // sample rate, set from AudioContext
 let env = null;            // envelope of high-passed mic signal
-let w = 0;                 // number of samples written into env
+let w = 0;                 // samples written into env
+let NB = 24000;            // noise block length (0.5 s)
 let noiseCache = [];
+let D = null;              // detector state
+let bph = 0, auto = false, la = 52, drops = 0;
 
-// Noise floor: median envelope over 0.5 s blocks. Ticks fill under 20% of the
-// time, so the median lands on background noise.
+// Noise floor: median envelope of each 0.5 s block, computed once per block.
+// A block still being recorded borrows the previous block's value.
 function noiseAt(i) {
-  const NB = Math.round(fs * 0.5);
   const b = Math.floor(i / NB);
   if (noiseCache[b] !== undefined) return noiseCache[b];
-  const s = b * NB, e = Math.min(s + NB, w);
-  const arr = [];
-  for (let j = s; j < e; j += 8) arr.push(env[j]);
-  if (!arr.length) return 1e-9;
-  arr.sort((p, q) => p - q);
-  const v = Math.max(arr[arr.length >> 1], 1e-9);
-  if (e === s + NB) noiseCache[b] = v;
-  return v;
+  if ((b + 1) * NB <= w) {
+    const arr = [];
+    for (let j = b * NB; j < (b + 1) * NB; j += 8) arr.push(env[j]);
+    arr.sort((p, q) => p - q);
+    return (noiseCache[b] = Math.max(arr[arr.length >> 1], 1e-9));
+  }
+  return b > 0 ? noiseAt(i - NB) : 1e-9;
 }
 
-// Find ticks. Each tick: threshold crossing time (t), peak level (pk), and the
-// time between the first and last strong click inside it (dt, for amplitude).
-function detect(to, refrSec) {
-  const ticks = [];
-  const W = Math.round(0.025 * fs);           // tick window: 25 ms
-  const refr = Math.round(refrSec * fs);      // dead time after a tick
-  const pw = Math.max(2, Math.round(0.0004 * fs)); // local-max half width: 0.4 ms
-  let i = Math.round(fs * WARM) + 1, last = -1e12, pavg = 0;
-  const end = to - 2 * W - pw - 1;
+function resetAnalysis(cfgBph, cfgLa) {
+  NB = Math.round(fs * 0.5);
+  noiseCache = []; drops = 0;
+  bph = cfgBph; auto = !cfgBph; la = cfgLa;
+  D = makeDetector(auto ? 0.06 : 0.6 * 3600 / bph);
+}
+
+function makeDetector(refrSec) {
+  return { ticks: [], i: Math.round(fs * WARM) + 1, last: -1e12, pavg: 0, refr: Math.round(refrSec * fs) };
+}
+
+// Scan new samples for ticks. A tick is timed by its loudest click.
+function detectStep(Dt, to) {
+  const W = Math.round(0.025 * fs);
+  const end = to - 2 * W - 2;
+  let i = Dt.i;
   while (i < end) {
     const nz = noiseAt(i);
-    const thr = Math.max(nz * 3, pavg * 0.25);
-    if (env[i] > thr && i - last >= refr) {
+    const thr = Math.max(nz * 3, Dt.pavg * 0.15);
+    if (env[i] > thr && i - Dt.last >= Dt.refr) {
       let pm = i;
       for (let j = i + 1; j < i + W; j++) if (env[j] > env[pm]) pm = j;
       const pk = env[pm];
-      if (pk < nz * 4.5) { i += pw; continue; }
-      pavg = pavg ? pavg * 0.85 + pk * 0.15 : pk;
-      // Time the tick by its loudest click, with parabolic sub-sample interpolation.
+      if (pk < nz * 4.5) { i += 16; continue; }
+      Dt.pavg = Dt.pavg ? Dt.pavg * 0.85 + pk * 0.15 : pk;
       const y0 = env[pm - 1], y1 = env[pm], y2 = env[pm + 1];
       const den = y0 - 2 * y1 + y2;
       const pos = pm + (den < 0 ? 0.5 * (y0 - y2) / den : 0);
-      ticks.push({ i: pm, t: pos / fs, pk, snr: pk / nz });
-      last = pm;
-      i = pm + refr;
+      Dt.ticks.push({ i: pm, t: pos / fs, pk, snr: pk / nz });
+      Dt.last = pm;
+      i = pm + Dt.refr;
       continue;
     }
     i++;
   }
-  return ticks;
+  Dt.i = i;
 }
 
 function pickBph(ticks) {
-  if (ticks.length < 10) return 0;
+  if (ticks.length < 12) return 0;
   const iv = [];
   for (let k = 1; k < ticks.length; k++) iv.push(ticks[k].t - ticks[k - 1].t);
   iv.sort((p, q) => p - q);
@@ -216,74 +237,111 @@ function pickBph(ticks) {
   return err < 0.06 ? best : 0;
 }
 
-function solve3(A, v) {
-  const M = A.map((r, k) => [...r, v[k]]);
-  for (let c = 0; c < 3; c++) {
-    let p = c;
-    for (let r = c + 1; r < 3; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
-    [M[c], M[p]] = [M[p], M[c]];
-    if (Math.abs(M[c][c]) < 1e-12) return null;
-    for (let r = 0; r < 3; r++) {
-      if (r === c) continue;
-      const f = M[r][c] / M[c][c];
-      for (let k = c; k < 4; k++) M[r][k] -= f * M[c][k];
-    }
+// Process everything recorded so far.
+function advance() {
+  detectStep(D, w);
+  if (auto && !bph) {
+    const b = pickBph(D.ticks);
+    if (b) { bph = b; D = makeDetector(0.6 * 3600 / b); detectStep(D, w); }
   }
-  return [M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]];
 }
 
-// Least squares: t = a + b*n + c*parity. b = real beat period, c = beat error.
-function lsq(p) {
-  const S = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], v = [0, 0, 0];
-  for (const x of p) {
-    const r = [1, x.n, x.n & 1];
-    for (let a = 0; a < 3; a++) {
-      v[a] += r[a] * x.t;
-      for (let b = 0; b < 3; b++) S[a][b] += r[a] * r[b];
-    }
-  }
-  const s = solve3(S, v);
-  if (!s) return null;
-  const inv11 = solve3(S, [0, 1, 0]);
-  return { a: s[0], b: s[1], c: s[2], inv11: inv11 ? inv11[1] : 0 };
-}
-
-const predict = (f, x) => f.a + f.b * x.n + f.c * (x.n & 1);
-
-function fit(ticks, T) {
-  // Number the ticks, skipping anything that doesn't land near a whole beat.
-  const acc = [];
-  let prev = null;
+// Split ticks into segments. A new segment starts at a jump: a tick that
+// doesn't land where the previous one predicts. Each segment gets its own
+// offset in the fit, so a jump (bump, dropout, false click) can't bend the rate.
+function segment(ticks, T) {
+  const segs = [];
+  let seg = null;
+  const tol = m => (m & 1 ? 0.06 : 0.02) * T;   // odd steps also carry beat error
   for (const x of ticks) {
-    if (!prev) { x.n = 0; acc.push(x); prev = x; continue; }
-    const r = (x.t - prev.t) / T, m = Math.round(r);
-    if (m < 1 || Math.abs(r - m) > 0.25) continue;
-    x.n = prev.n + m; acc.push(x); prev = x;
+    if (seg) {
+      const p = seg[seg.length - 1];
+      const r = (x.t - p.t) / T, m = Math.round(r);
+      if (m >= 1 && Math.abs(r - m) * T <= tol(m)) { x.n = p.n + m; seg.push(x); continue; }
+      if (seg.length >= 2) {        // maybe the previous tick was a false click
+        const p2 = seg[seg.length - 2];
+        const r2 = (x.t - p2.t) / T, m2 = Math.round(r2);
+        if (m2 >= 1 && Math.abs(r2 - m2) * T <= tol(m2)) { seg.pop(); x.n = p2.n + m2; seg.push(x); continue; }
+      }
+      if (m < 1) continue;
+    }
+    x.n = 0;
+    seg = [x];
+    segs.push(seg);
   }
-  if (acc.length < 8) return null;
-  let f = lsq(acc);
-  if (!f) return null;
-  // Drop outliers (bumps, missed clicks) and refit once.
-  const res = acc.map(x => Math.abs(x.t - predict(f, x)));
-  const sorted = [...res].sort((p, q) => p - q);
-  const lim = Math.max(sorted[sorted.length >> 1] * 5, 0.0003);
-  const use = acc.filter((x, k) => res[k] <= lim);
-  if (use.length < 8) return null;
-  f = lsq(use);
-  if (!f) return null;
-  let ss = 0;
-  for (const x of use) ss += (x.t - predict(f, x)) ** 2;
-  const sigma = Math.sqrt(ss / Math.max(1, use.length - 3));
-  const seB = sigma * Math.sqrt(Math.max(f.inv11, 0));
-  return { ...f, acc, use, sigma, seB };
+  return segs.filter(s => s.length >= 6);
 }
 
-// Sharpen tick timing: cross-correlate each tick against the average tick of
-// the same parity (tic or toc), within +/- 3 ms.
-function refine(ticks) {
+// Least squares with shared slope b (true beat period) and shared beat error c,
+// and a separate intercept per segment. Data is centered per segment.
+function fitMulti(segs) {
+  let Snn = 0, Snd = 0, Sdd = 0, Snt = 0, Sdt = 0, N = 0;
+  const means = [];
+  for (const s of segs) {
+    let nm = 0, dm = 0, tm = 0;
+    for (const x of s) { nm += x.n; dm += x.d; tm += x.t; }
+    nm /= s.length; dm /= s.length; tm /= s.length;
+    means.push([nm, dm, tm]);
+    for (const x of s) {
+      const dn = x.n - nm, dd = x.d - dm, dt = x.t - tm;
+      Snn += dn * dn; Snd += dn * dd; Sdd += dd * dd; Snt += dn * dt; Sdt += dd * dt;
+    }
+    N += s.length;
+  }
+  const det = Snn * Sdd - Snd * Snd;
+  if (!(det > 1e-12)) return null;
+  const b = (Snt * Sdd - Sdt * Snd) / det;
+  const c = (Sdt * Snn - Snt * Snd) / det;
+  let ss = 0;
+  segs.forEach((s, k) => {
+    const [nm, dm, tm] = means[k];
+    s.a = tm - b * nm - c * dm;
+    for (const x of s) { x.res = x.t - (s.a + b * x.n + c * x.d); ss += x.res * x.res; }
+  });
+  const sigma = Math.sqrt(ss / Math.max(1, N - 2 - segs.length));
+  return { b, c, sigma, seB: sigma * Math.sqrt(Sdd / det), N };
+}
+
+function fitSegs(segsIn, T) {
+  let rateRejected = 0;
+  // 1. Drop segments whose own rate is clearly beyond +/- MAX_RATE.
+  let segs = segsIn.filter(s => {
+    for (const x of s) x.d = x.n & 1;
+    if (s.length < 12) return true;
+    const f = fitMulti([s]);
+    if (!f) return false;
+    const rate = (T / f.b - 1) * 86400, se = 86400 * T * f.seB / (f.b * f.b);
+    if (Math.abs(rate) - 3 * se > MAX_RATE) { rateRejected++; return false; }
+    s.c0 = f.c;
+    return true;
+  });
+  if (!segs.length) return rateRejected ? { outOfRange: true } : null;
+  // 2. Align tic/toc labels across segments (a jump can swap them).
+  const ref = segs.reduce((p, q) => (q.length > p.length ? q : p));
+  const refSign = Math.sign(ref.c0 || 0);
+  for (const s of segs) {
+    if (s !== ref && refSign && s.c0 && Math.sign(s.c0) !== refSign) for (const x of s) x.d ^= 1;
+  }
+  // 3. Fit, drop outlier ticks, refit.
+  let f = fitMulti(segs);
+  if (!f) return null;
+  const r = [];
+  for (const s of segs) for (const x of s) r.push(Math.abs(x.res));
+  r.sort((p, q) => p - q);
+  const lim = Math.max(5 * r[r.length >> 1], 0.0003);
+  segs = segs.map(s => s.filter(x => Math.abs(x.res) <= lim)).filter(s => s.length >= 4);
+  if (!segs.length) return null;
+  f = fitMulti(segs);
+  if (!f || f.N < 8) return null;
+  return { ...f, segs };
+}
+
+// Sharpen tick timing: cross-correlate each tick with the average tic (or toc).
+function refine(segs) {
+  const pts = segs.flat();
   const pre = Math.round(0.02 * fs), len = Math.round(0.04 * fs), maxLag = Math.round(0.003 * fs);
   for (const par of [0, 1]) {
-    const tk = ticks.filter(x => (x.n & 1) === par);
+    const tk = pts.filter(x => x.d === par);
     if (tk.length < 4) continue;
     const tmpl = new Float32Array(len);
     for (const x of tk) {
@@ -291,14 +349,25 @@ function refine(ticks) {
       if (s < 0 || s + len >= w) continue;
       for (let j = 0; j < len; j++) tmpl[j] += env[s + j] / x.pk;
     }
+    const corr = (x, lag, step) => {
+      const s = x.i - pre + lag;
+      if (s < 0 || s + len >= w) return -1;
+      let sum = 0;
+      for (let j = 0; j < len; j += step) sum += tmpl[j] * env[s + j];
+      return sum;
+    };
     for (const x of tk) {
+      // Coarse search every 4 samples, then fine search around the best.
       let best = -1, bl = 0;
-      for (let lag = -maxLag; lag <= maxLag; lag++) {
-        const s = x.i - pre + lag;
-        if (s < 0 || s + len >= w) continue;
-        let sum = 0;
-        for (let j = 0; j < len; j += 2) sum += tmpl[j] * env[s + j];
-        if (sum > best) { best = sum; bl = lag; }
+      for (let lag = -maxLag; lag <= maxLag; lag += 4) {
+        const v = corr(x, lag, 4);
+        if (v > best) { best = v; bl = lag; }
+      }
+      const c0 = bl;
+      best = -1;
+      for (let lag = c0 - 3; lag <= c0 + 3; lag++) {
+        const v = corr(x, lag, 1);
+        if (v > best) { best = v; bl = lag; }
       }
       x.i += bl;
       x.t = x.i / fs;
@@ -306,16 +375,14 @@ function refine(ticks) {
   }
 }
 
-// Amplitude: average all tics together (and all tocs), which pulls quiet clicks
-// out of the noise. Then take the time from the first click (unlock) to the
-// last click (drop) and convert with the lift angle:
-//   A = LA / (2 * sin(pi * dt / (2T)))
-function amplitude(ticks, T, la) {
+// Amplitude: average all tics (and all tocs), find the first click (unlock)
+// and last click (drop), then A = LA / (2 * sin(pi * dt / (2T))).
+function amplitude(pts, T) {
   const W = Math.round(0.025 * fs), len = 2 * W + 1;
   const pw = Math.max(2, Math.round(0.0004 * fs));
   const res = [];
   for (const par of [0, 1]) {
-    const tk = ticks.filter(x => (x.n & 1) === par);
+    const tk = pts.filter(x => x.d === par);
     if (tk.length < 6) continue;
     const tm = new Float64Array(len);
     let cnt = 0;
@@ -349,48 +416,47 @@ function amplitude(ticks, T, la) {
     if (A > 100 && A < 380) res.push(A);
   }
   if (!res.length) return null;
-  const med = res.reduce((p, q) => p + q, 0) / res.length;
-  return { med, spread: res.length === 2 ? Math.abs(res[0] - res[1]) / 2 : 0, n: res.length };
+  return { med: res.reduce((p, q) => p + q, 0) / res.length,
+           spread: res.length === 2 ? Math.abs(res[0] - res[1]) / 2 : 0, n: res.length };
 }
 
-function analyze(to, cfgBph, la, final) {
-  let bph = cfgBph;
-  const auto = !bph;
-  if (auto) {
-    bph = pickBph(detect(to, 0.06));
-    if (!bph) return { status: 'Detecting beat rate…' };
-  }
+function compute(final, withAmp) {
+  if (!bph) return { status: 'Detecting beat rate…' };
   const T = 3600 / bph;
-  const ticks = detect(to, 0.6 * T);
-  let f = fit(ticks, T);
-  if (!f) return { status: 'Searching for ticks…', bph, auto };
+  const ticks = D.ticks.map(x => ({ ...x }));
+  let f = fitSegs(segment(ticks, T), T);
+  if (f && f.outOfRange) return { status: `Rate looks outside ±${MAX_RATE} s/day. Check the beat rate setting.` };
+  if (!f) return { status: 'Searching for ticks…' };
   if (final) {
-    refine(f.acc);
-    const f2 = fit(f.acc.map(x => ({ ...x })), T);
-    if (f2) f = f2;
+    refine(f.segs);
+    const f2 = fitSegs(f.segs.map(s => s.map(x => ({ ...x }))), T);
+    if (f2 && !f2.outOfRange) f = f2;
   }
-  const amp = amplitude(f.use, T, la);
-  const span = (to / fs) - WARM;
+  const pts = f.segs.flat();
+  const span = w / fs - WARM;
   const expected = Math.max(1, Math.floor(span / T));
-  const ref = f.use[0];
-  const pts = f.use.map(x => ({ t: x.t, y: (x.t - ref.t - (x.n - ref.n) * T) * 1000, p: x.n & 1 }));
   let snr = 0;
-  for (const x of f.use) snr += x.snr;
-  snr /= f.use.length;
+  for (const x of pts) snr += x.snr;
+  snr /= pts.length;
+  const chart = [];
+  for (const s of f.segs) for (const x of s) chart.push({ t: x.t, y: (x.t - s.a - T * x.n) * 1000, p: x.d });
   return {
     bph, auto, T, la,
     rate: (T / f.b - 1) * 86400,
     rateSe: 86400 * T * f.seB / (f.b * f.b),
     be: Math.abs(f.c) * 1000,
     jitter: f.sigma * 1000,
-    amp, pts, used: f.use.length, expected, span,
+    amp: withAmp ? amplitude(pts, T) : undefined,
+    pts: chart, used: pts.length, expected, span,
+    jumps: f.segs.length - 1, drops,
     snrDb: 20 * Math.log10(snr),
   };
 }
 // ANALYSIS END
 
-// ---------- UI ----------
-let ctx, stream, proc, running = false, liveTimer = null, cfg = {};
+// ---------- Audio + live loop ----------
+let ctx = null, stream = null, proc = null, running = false, raf = 0, N = 0, cfg = {};
+let lastAmp = 0, ampLive = null, colors = {};
 
 function setPreset(key) {
   document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.p === key));
@@ -402,6 +468,7 @@ setPreset('seiko');
 
 function show(id) {
   for (const s of ['setup', 'live', 'result']) $('#' + s).classList.toggle('hidden', s !== id);
+  $('#history').classList.toggle('hidden', id === 'live' || !runs.length);
 }
 function msg(text) { const m = $('#msg'); m.textContent = text; m.classList.toggle('hidden', !text); }
 
@@ -432,30 +499,41 @@ async function start() {
   mute.gain.value = 0;
   src.connect(h1); h1.connect(h2); h2.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
 
-  const N = Math.ceil(fs * (cfg.dur + WARM));
+  N = Math.ceil(fs * (cfg.dur + WARM));
   env = new Float32Array(N);
-  w = 0; noiseCache = [];
-  let e = 0;
+  w = 0;
+  resetAnalysis(cfg.bph, cfg.la);
+  let e = 0, t0 = null;
   const a = 1 - Math.exp(-1 / (fs * 0.0002));   // 0.2 ms envelope smoothing
   proc.onaudioprocess = ev => {
+    if (!running) return;
+    // Keep the timeline honest: if the browser dropped audio, leave a gap of
+    // the right length instead of splicing the pieces together.
+    const pt = ev.playbackTime;
+    if (Number.isFinite(pt)) {
+      if (t0 === null) t0 = pt;
+      const idx = Math.round((pt - t0) * fs);
+      if (idx > w + 64) { drops++; const fill = Math.min(idx, N); while (w < fill) env[w++] = e; }
+    }
     const x = ev.inputBuffer.getChannelData(0);
     for (let k = 0; k < x.length && w < N; k++) {
       e += a * (Math.abs(x[k]) - e);
       env[w++] = e;
     }
-    if (w >= N && running) { running = false; setTimeout(finish, 0); }
   };
+  colors = { tic: css('--tic'), toc: css('--toc'), grid: css('--grid'), muted: css('--muted') };
+  lastAmp = 0; ampLive = null;
   running = true;
   $('#liveName').textContent = cfg.name;
   for (const id of ['#lRate', '#lBe', '#lAmp']) $(id).textContent = '--';
   $('#lStatus').textContent = 'Listening…';
   show('live');
-  clearChart($('#lChart'));
-  liveTimer = setInterval(liveUpdate, 400);
+  drawChart($('#lChart'), [], cfg.dur + WARM);
+  raf = requestAnimationFrame(frame);
 }
 
 function stopAudio() {
-  clearInterval(liveTimer);
+  cancelAnimationFrame(raf);
   if (proc) { proc.onaudioprocess = null; try { proc.disconnect(); } catch (_) {} }
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (ctx) ctx.close().catch(() => {});
@@ -464,53 +542,55 @@ function stopAudio() {
 
 const fmtRate = r => (r >= 0 ? '+' : '') + r.toFixed(Math.abs(r) < 100 ? 1 : 0);
 
-function liveUpdate() {
-  if (!running && !env) return;
+function frame(now) {
+  if (!running) return;
+  if (w >= N) { finish(); return; }
+  raf = requestAnimationFrame(frame);
   const sec = w / fs;
   $('#count').textContent = Math.max(0, Math.ceil(cfg.dur + WARM - sec)) + ' s';
-  // Signal meter: loudest point in the last 0.5 s vs. noise floor, 0 to 40 dB.
-  const s0 = Math.max(0, w - Math.round(fs * 0.5));
+  // Signal meter: loudest point in the last 0.3 s vs. noise floor, 0 to 40 dB.
   let mx = 0;
-  for (let j = s0; j < w; j += 4) if (env[j] > mx) mx = env[j];
-  const db = w > fs * 0.2 ? 20 * Math.log10(mx / noiseAt(Math.max(0, w - 1))) : 0;
+  for (let j = Math.max(0, w - Math.round(fs * 0.3)); j < w; j += 8) if (env[j] > mx) mx = env[j];
+  const db = w > NB ? 20 * Math.log10(mx / noiseAt(w - 1)) : 0;
   $('#meter').style.width = Math.max(0, Math.min(100, db / 40 * 100)) + '%';
-  if (sec < WARM + 1.5) return;
-  const r = analyze(w, cfg.bph, cfg.la, false);
+  if (sec < WARM + 0.6) return;
+  advance();
+  const doAmp = now - lastAmp > 500;
+  const r = compute(false, doAmp);
+  if (doAmp) { lastAmp = now; ampLive = r.amp; }
   if (r.status) { $('#lStatus').textContent = r.status; return; }
   $('#lRate').textContent = fmtRate(r.rate);
   $('#lBe').textContent = r.be.toFixed(1);
-  $('#lAmp').textContent = r.amp ? Math.round(r.amp.med) : '--';
-  $('#lStatus').textContent = `${r.bph.toLocaleString()} bph${r.auto ? ' (auto)' : ''} · ${Math.round(100 * r.used / r.expected)}% of ticks captured`;
+  $('#lAmp').textContent = ampLive ? Math.round(ampLive.med) : '--';
+  $('#lStatus').textContent = `${r.bph.toLocaleString()} bph${r.auto ? ' (auto)' : ''} · ${Math.round(100 * r.used / r.expected)}% of ticks`;
   drawChart($('#lChart'), r.pts, cfg.dur + WARM);
 }
 
+// Called by the timer running out or by Stop. Audio stops first, immediately.
 function finish() {
+  if (!running) return;
   running = false;
   stopAudio();
-  const r = analyze(w, cfg.bph, cfg.la, true);
-  renderResult(r);
+  if (w / fs < WARM + 3) { show('setup'); msg('Stopped before enough audio was recorded.'); return; }
+  advance();
+  const r = compute(true, true);
+  const rec = { r, name: cfg.name, date: new Date() };
+  if (!r.status) { runs.unshift(rec); if (runs.length > 20) runs.pop(); renderHistory(); }
+  renderResult(rec);
   show('result');
 }
 
-function stopEarly() {
-  running = false;
-  stopAudio();
-  if (w / fs < WARM + 4) { show('setup'); msg('Stopped before enough audio was recorded.'); return; }
-  renderResult(analyze(w, cfg.bph, cfg.la, true));
-  show('result');
-}
-
-function renderResult(r) {
-  $('#rName').textContent = cfg.name;
-  $('#rDate').textContent = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const warn = $('#rWarn');
-  const tbl = $('#rTable');
+// ---------- Results ----------
+function renderResult({ r, name, date }) {
+  $('#rName').textContent = name;
+  $('#rDate').textContent = date.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const warn = $('#rWarn'), tbl = $('#rTable');
   if (r.status) {
     for (const id of ['#rRate', '#rBe', '#rAmp']) $(id).textContent = '--';
     $('#rRateSe').textContent = $('#rAmpSe').textContent = '';
     tbl.innerHTML = '';
-    clearChart($('#rChart'));
-    warn.textContent = 'Could not lock onto the ticks. Press the caseback harder against the mic remote, move to a quieter spot, or set the beat rate manually.';
+    drawChart($('#rChart'), [], 1);
+    warn.textContent = r.status + ' Press the caseback against the mic, find a quieter spot, or set the beat rate manually.';
     warn.classList.remove('hidden');
     return;
   }
@@ -518,37 +598,52 @@ function renderResult(r) {
   $('#rRateSe').textContent = '± ' + r.rateSe.toFixed(1);
   $('#rBe').textContent = r.be.toFixed(1);
   $('#rAmp').textContent = r.amp ? Math.round(r.amp.med) : '--';
-  $('#rAmpSe').textContent = r.amp ? 'tic/toc ± ' + Math.round(r.amp.spread) : 'no estimate';
+  $('#rAmpSe').textContent = r.amp ? (r.amp.n === 2 ? 'tic/toc ± ' + Math.round(r.amp.spread) : 'one side only') : 'no estimate';
   const pct = Math.round(100 * r.used / r.expected);
   const rows = [
     ['Beat rate', `${r.bph.toLocaleString()} bph${r.auto ? ' (auto)' : ''} · ${(r.bph / 7200).toFixed(1)} Hz`],
     ['Lift angle', `${r.la}°`],
     ['Ticks used', `${r.used} of ${r.expected} (${pct}%)`],
+    ['Jumps corrected', `${r.jumps}`],
     ['Timing jitter (RMS)', `${r.jitter.toFixed(2)} ms`],
     ['Signal to noise', `${r.snrDb.toFixed(0)} dB`],
     ['Duration', `${r.span.toFixed(1)} s`],
   ];
-  if (r.amp) rows.splice(2, 0, ['Amplitude basis', r.amp.n === 2 ? 'tic + toc average' : 'one side only']);
+  if (r.drops) rows.push(['Audio dropouts', `${r.drops}`]);
   tbl.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
   const notes = [];
   if (pct < 60) notes.push('Under 60% of ticks captured, so treat the numbers loosely.');
   if (r.jitter > 0.5) notes.push('High timing jitter. Mic contact may be loose.');
+  if (r.jumps > 3) notes.push('Several jumps. Keep the watch and cable still.');
+  if (Math.abs(r.rate) > MAX_RATE) notes.push(`Rate is outside ±${MAX_RATE} s/day. Check the beat rate setting.`);
   if (!r.amp) notes.push('Amplitude could not be estimated from this recording.');
   warn.textContent = notes.join(' ');
   warn.classList.toggle('hidden', !notes.length);
   requestAnimationFrame(() => drawChart($('#rChart'), r.pts, r.span + WARM));
 }
 
+// ---------- History (memory only) ----------
+const runs = [];
+function renderHistory() {
+  const list = $('#histList');
+  list.innerHTML = '';
+  runs.forEach((h, k) => {
+    const r = h.r;
+    const b = document.createElement('button');
+    b.className = 'hist';
+    b.innerHTML = `<span class="n"></span><span class="d"></span><span class="m"></span>`;
+    b.querySelector('.n').textContent = h.name;
+    b.querySelector('.d').textContent = h.date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    b.querySelector('.m').textContent =
+      `${fmtRate(r.rate)} s/d · ${r.be.toFixed(1)} ms · ${r.amp ? Math.round(r.amp.med) + '°' : '--'} · ${Math.round(100 * r.used / r.expected)}% ticks`;
+    b.addEventListener('click', () => { renderResult(runs[k]); show('result'); scrollTo(0, 0); });
+    list.appendChild(b);
+  });
+}
+$('#clearHist').addEventListener('click', () => { runs.length = 0; renderHistory(); $('#history').classList.add('hidden'); });
+
 // ---------- Strip chart ----------
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-
-function sizeCanvas(cv) {
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.round(cv.clientWidth * dpr);
-  cv.height = Math.round(cv.clientHeight * dpr);
-  return dpr;
-}
-function clearChart(cv) { sizeCanvas(cv); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); }
 
 function niceStep(range) {
   const raw = range / 4, p = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -557,10 +652,13 @@ function niceStep(range) {
 }
 
 function drawChart(cv, pts, xMax) {
-  const dpr = sizeCanvas(cv), g = cv.getContext('2d');
-  const W = cv.width, H = cv.height;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(cv.clientWidth * dpr), ch = Math.round(cv.clientHeight * dpr);
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height;
   g.clearRect(0, 0, W, H);
-  if (!pts || !pts.length) return;
+  if (!pts.length) return;
+  if (!colors.tic) colors = { tic: css('--tic'), toc: css('--toc'), grid: css('--grid'), muted: css('--muted') };
   let lo = Infinity, hi = -Infinity;
   for (const p of pts) { if (p.y < lo) lo = p.y; if (p.y > hi) hi = p.y; }
   const mid = (lo + hi) / 2, half = Math.max(2, (hi - lo) / 2 * 1.15);
@@ -569,8 +667,8 @@ function drawChart(cv, pts, xMax) {
   const X = t => L + (t / xMax) * (W - L - R);
   const Y = v => Tp + (hi - v) / (hi - lo) * (H - Tp - B);
   g.font = `${10 * dpr}px -apple-system, system-ui, sans-serif`;
-  g.fillStyle = css('--muted');
-  g.strokeStyle = css('--grid');
+  g.fillStyle = colors.muted;
+  g.strokeStyle = colors.grid;
   g.lineWidth = dpr;
   const st = niceStep(hi - lo);
   g.textAlign = 'right'; g.textBaseline = 'middle';
@@ -582,15 +680,22 @@ function drawChart(cv, pts, xMax) {
   g.textAlign = 'center'; g.textBaseline = 'top';
   const xs = xMax > 25 ? 10 : 5;
   for (let t = 0; t <= xMax + 1e-9; t += xs) g.fillText(t + 's', X(t), H - B + 4 * dpr);
-  const r = 2.2 * dpr, tic = css('--tic'), toc = css('--toc');
-  for (const p of pts) {
-    g.fillStyle = p.p ? toc : tic;
-    g.beginPath(); g.arc(X(p.t), Y(p.y), r, 0, 2 * Math.PI); g.fill();
+  const rad = 2.2 * dpr;
+  for (const par of [0, 1]) {
+    g.fillStyle = par ? colors.toc : colors.tic;
+    g.beginPath();
+    for (const p of pts) {
+      if (p.p !== par) continue;
+      const px = X(p.t), py = Y(p.y);
+      g.moveTo(px + rad, py); g.arc(px, py, rad, 0, 2 * Math.PI);
+    }
+    g.fill();
   }
 }
 
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { colors = {}; });
 $('#start').addEventListener('click', start);
-$('#stop').addEventListener('click', stopEarly);
+$('#stop').addEventListener('click', finish);
 $('#again').addEventListener('click', () => show('setup'));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

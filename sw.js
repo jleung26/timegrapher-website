@@ -1,5 +1,5 @@
 // Caches the app so it runs offline. Bump VERSION after editing index.html.
-const VERSION = 'tg-v1';
+const VERSION = 'tg-v2';
 const FILES = ['./', './index.html', './sw.js'];
 
 self.addEventListener('install', e => {
